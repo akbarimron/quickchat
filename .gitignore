@@ -1,0 +1,31 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+*.pdb
+
+# Local screenshots & non-source test captures
+/shots/
+*.png
+*.jpg
+*.jpeg
+*.bmp
+
+# Local runtime caches, settings & logs
+WebView2Cache/
+webview/
+settings.json
+chats.json
+*.log
+
+# Local reverse-engineering / audit notes (never publish)
+MECHANICS.md
+mechanics.json
+
+# Environment & IDE files
+.env
+.env.*
+.vscode/
+.idea/
+*.swp
+Thumbs.db
+Desktop.ini
