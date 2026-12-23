@@ -2,18 +2,17 @@
 
 > **Disclaimer:** QuickChat is an independent, unofficial open-source desktop wrapper for **WhatsApp Web** built in Rust for Windows. It is **not** affiliated with, endorsed by, or officially connected with WhatsApp LLC or Meta Platforms, Inc. See [NOTICE.md](NOTICE.md) for full trademark and legal details.
 
-**QuickChat** is a fast, lightweight native Windows desktop wrapper written in **pure Rust** (`winit` + `wry` + `Win32` + `WebView2`). Instead of shipping a heavy Electron or .NET/WinUI runtime, QuickChat uses a **~1.25 MB native Rust binary** (~3–4 MB private host RAM) that hosts the official `https://web.whatsapp.com/` client inside Microsoft Edge WebView2 with aggressive V8/GPU memory caps and automatic idle memory trimming.
+**QuickChat** is a fast, lightweight native Windows desktop wrapper written in **pure Rust** (`winit` + `wry` + `Win32` + `WebView2`). Instead of shipping a heavy Electron or .NET/WinUI runtime, QuickChat compiles to a **1.22 MB standalone native Rust binary** (~3–4 MB private host RAM) that hosts the official `https://web.whatsapp.com/` client inside Microsoft Edge WebView2 with instant close-to-tray reopen and low-RAM idle management.
 
 ---
 
 ## Why QuickChat?
 
 - **Official Web Client — Zero Protocol Tampering:** Loads the official `https://web.whatsapp.com/` directly in WebView2. No unofficial reverse-engineered protocols, no automation/bots, and full end-to-end encryption preserved.
-- **Tiny Native Rust Host:** ~1.25 MB stripped release binary with zero OpenGL/Electron/.NET runtime bloat (~3–4 MB host private memory; window opens in ~230 ms).
-- **Aggressive Low-RAM Optimization:**
-  - Bounded V8 young/old-space heap, capped disk/media/GPU shader caches, and disabled browser background telemetry.
-  - Automatically enters WebView2 `MemoryUsageLevel::Low` and trims unused working-set pages when minimized, hidden to tray, or unfocused for 10+ seconds — then instantly returns to `Normal` on focus with zero typing/scrolling lag.
-  - One-click **"Free RAM Now"** (`Ctrl+Shift+M`) in the system tray menu with live RAM display.
+- **Tiny Native Rust Host:** **1.22 MB** (`1,252.5 KB`) stripped standalone release `.exe` — **252× smaller** than the 307 MB Microsoft Store desktop install, with zero Electron/.NET/OpenGL runtime bloat (~3–4 MB host private memory).
+- **Instant Close-to-Tray Reopen & Smart RAM Control:**
+  - Closing the window (`X`) hides QuickChat to the system tray, pauses WebView2 rendering, switches to `MemoryUsageLevel::Low`, and trims unused working-set pages — reopening QuickChat wakes the same process instantaneously without reloading.
+  - One-click **"Free RAM Now"** (`Ctrl+Shift+M`) in the system tray menu with live RAM readout; press `Ctrl+Q` or click **Quit QuickChat** in the tray to exit completely.
 - **Seamless Windows 11 Integration:**
   - Dynamic DWM titlebar color matching (`#FCF5EB` login screen, `#F0F2F5` Light mode, `#161717` Dark mode).
   - Crisp original QuickChat icon embedded in the `.exe`, titlebar, taskbar, and system tray (with unread badge dot & taskbar flash).
@@ -22,17 +21,29 @@
 
 ---
 
-## Measured Memory Footprint (Windows 11 x64)
+## Measured Footprint Comparison (Windows 11 x64)
 
-Measured on a live signed-in session (release build, `quickchat.exe` + all child `msedgewebview2.exe` processes):
+### Disk Size (Official Desktop vs QuickChat)
 
-| Component | Active (`T+25s`) | Idle / Auto-Trimmed (`T+40s`) |
+Measured on the same Windows 11 x64 machine with an active signed-in session:
+
+| Metric | Official WhatsApp Desktop (Microsoft Store) | QuickChat (Rust) | Comparison |
+|---|---:|---:|---|
+| **Installed App / Binary Size** | `307.53 MB` | **`1.22 MB`** (`1,252.5 KB`) | **252× smaller** |
+| **User Data & WebView2 Cache** | `4,356.93 MB` (~4.25 GB) | **`466.88 MB`** (`%APPDATA%\QuickChat`) | **9.3× smaller** |
+| **Total Disk Footprint** | `4,664.46 MB` (~4.55 GB) | **`468.10 MB`** (~0.46 GB) | **~10× smaller** (~4.1 GB saved) |
+
+*(QuickChat runs as a single portable `1.22 MB` `.exe` with no installer required. Actual user data/cache grows over time with chat history and media.)*
+
+### Memory Footprint (Live Signed-In Session)
+
+| Component | Official WhatsApp Desktop | QuickChat (Rust) |
 |---|---:|---:|
-| **QuickChat Rust Host (`quickchat.exe`)** | `2.3 MB` WS (`3.8 MB` Priv) | `2.9 MB` WS (`3.7 MB` Priv, `0%` CPU) |
-| **Total Working Set (Host + WebView2)** | `~268 MB` | `~61 MB` |
-| **Release Binary Size** | `1.25 MB` | — |
+| **Desktop Host Process** | `~288 MB` WS (`~177 MB` Priv) | **`2.3–4.2 MB`** WS (`~3.7 MB` Priv) |
+| **Total Working Set (Tray / Idle)** | `~1,094 MB` | **`~61–356 MB`** (auto-trimmed in tray) |
+| **Release Binary Size** | `307.53 MB` | **`1.22 MB`** |
 
-*(Actual memory usage depends on your chat history size and active media playback inside WhatsApp Web.)*
+*(Actual WebView2 renderer RAM depends on chat history size and active media playback inside WhatsApp Web.)*
 
 ---
 
