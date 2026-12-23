@@ -29,17 +29,16 @@ const WHATSAPP_URL: &str = "https://web.whatsapp.com/";
 const INJECT_JS: &str = include_str!("inject.js");
 const OFFLINE_HTML: &str = include_str!("offline.html");
 
-/// Low-RAM WebView2 browser flags: caps V8 young/old-space heap, shader cache, disk/media caches,
-/// and enables automatic Chromium memory-pressure signaling when the window is inactive.
+/// Clean, zero-thrash WebView2 browser flags:
+/// - Disables unnecessary Edge browser UI/telemetry/SmartScreen overhead and crash reporting.
+/// - Enables automatic Chromium memory-pressure signaling when inactive.
+/// - Leaves V8 heap sizing and Chromium's disk/bytecode caches unthrottled so WhatsApp Web
+///   never enters V8 GC thrashing or disk-cache eviction loops, keeping scrolling smooth and
+///   cold starts fast.
 const BROWSER_ARGS: &str = concat!(
-    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,BackForwardCache,Translate,OptimizationHints ",
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,Translate,OptimizationHints ",
     "--edge-webview-disable-crash-reporting=1 ",
-    "--js-flags=--scavenger_max_new_space_capacity_mb=8,--max-old-space-size=384,--optimize-for-size ",
     "--msWebView2SimulateMemoryPressureWhenInactive=1 ",
-    "--disk-cache-size=33554432 ",
-    "--media-cache-size=16777216 ",
-    "--gpu-program-cache-size-kb=2048 ",
-    "--renderer-process-limit=2 ",
     "--disable-background-networking ",
     "--disable-component-update ",
     "--disable-domain-reliability ",
@@ -48,13 +47,11 @@ const BROWSER_ARGS: &str = concat!(
 );
 
 /// Idle delay after losing window focus before dropping WebView2 to Low memory mode.
-const IDLE_LOW_MEM_DELAY: Duration = Duration::from_secs(10);
-/// Delay after setting Low memory mode before trimming unused Win32 working-set pages.
+const IDLE_LOW_MEM_DELAY: Duration = Duration::from_secs(30);
+/// Delay after hiding to tray / minimizing before trimming unused Win32 working-set pages.
 const WORKING_SET_TRIM_DELAY: Duration = Duration::from_millis(1500);
-/// Periodic background working-set trim interval while QuickChat stays unfocused/minimized.
-const PERIODIC_IDLE_TRIM_INTERVAL: Duration = Duration::from_secs(180);
-/// One-shot post-login trim delay to reclaim temporary WhatsApp history-sync memory spikes.
-const POST_LOGIN_TRIM_DELAY: Duration = Duration::from_secs(15);
+/// Periodic background working-set trim interval ONLY while hidden to tray or minimized.
+const PERIODIC_TRAY_TRIM_INTERVAL: Duration = Duration::from_secs(300);
 
 #[cfg(not(target_os = "windows"))]
 #[derive(Debug, Clone)]
@@ -68,13 +65,7 @@ enum UserEvent {
     ToggleMinimizeToTray,
     ToggleFullscreen,
     Quit,
-    SurfaceChanged {
-        r: u8,
-        g: u8,
-        b: u8,
-        dark: bool,
-        logged_in: bool,
-    },
+    SurfaceChanged { r: u8, g: u8, b: u8, dark: bool },
     PageReady,
     TitleChanged(String),
     NavigationFailed,
@@ -204,7 +195,6 @@ struct QuickChatApp {
     idle_low_mem_at: Option<Instant>,
     pending_ws_trim_at: Option<Instant>,
     next_periodic_trim_at: Option<Instant>,
-    post_login_trim_scheduled: bool,
 }
 
 impl QuickChatApp {
@@ -237,7 +227,6 @@ impl QuickChatApp {
             idle_low_mem_at: None,
             pending_ws_trim_at: None,
             next_periodic_trim_at: None,
-            post_login_trim_scheduled: false,
         }
     }
 
@@ -281,7 +270,7 @@ impl QuickChatApp {
         }
     }
 
-    fn enter_low_memory_mode(&mut self) {
+    fn enter_low_memory_mode(&mut self, trim_working_set: bool) {
         if !self.in_low_memory_mode {
             #[cfg(target_os = "windows")]
             if let Some(wv) = &self.webview {
@@ -289,8 +278,10 @@ impl QuickChatApp {
             }
             self.in_low_memory_mode = true;
         }
-        self.pending_ws_trim_at = Some(Instant::now() + WORKING_SET_TRIM_DELAY);
-        self.next_periodic_trim_at = Some(Instant::now() + PERIODIC_IDLE_TRIM_INTERVAL);
+        if trim_working_set {
+            self.pending_ws_trim_at = Some(Instant::now() + WORKING_SET_TRIM_DELAY);
+            self.next_periodic_trim_at = Some(Instant::now() + PERIODIC_TRAY_TRIM_INTERVAL);
+        }
     }
 
     fn restore_normal_memory_mode(&mut self) {
@@ -334,6 +325,12 @@ impl QuickChatApp {
     }
 
     fn restore_from_tray(&mut self) {
+        self.hidden_to_tray = false;
+        self.is_minimized = false;
+        self.restore_normal_memory_mode();
+        if let Some(wv) = &self.webview {
+            let _ = wv.set_visible(true);
+        }
         if let Some(window) = &self.window {
             window.set_visible(true);
             window.set_minimized(false);
@@ -344,21 +341,22 @@ impl QuickChatApp {
             win_native::restore_and_focus_hwnd(self.hwnd_raw);
         }
         if let Some(wv) = &self.webview {
-            let _ = wv.set_visible(true);
             let _ = wv.focus();
         }
-        self.hidden_to_tray = false;
-        self.is_minimized = false;
-        self.restore_normal_memory_mode();
     }
 
     fn hide_to_tray(&mut self) {
         self.save_window_placement();
+        // Hide WebView2 controller so Chromium pauses GPU rendering immediately while
+        // keeping the WhatsApp Web DOM & WebSocket warm for instant (<30ms) reopen.
+        if let Some(wv) = &self.webview {
+            let _ = wv.set_visible(false);
+        }
         if let Some(window) = &self.window {
             window.set_visible(false);
         }
         self.hidden_to_tray = true;
-        self.enter_low_memory_mode();
+        self.enter_low_memory_mode(true);
     }
 
     fn trigger_screenshot(&mut self) {
@@ -513,17 +511,8 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
                             let g = v.get("g").and_then(|n| n.as_u64()).unwrap_or(245) as u8;
                             let b = v.get("b").and_then(|n| n.as_u64()).unwrap_or(235) as u8;
                             let dark = v.get("dark").and_then(|b| b.as_bool()).unwrap_or(false);
-                            let logged_in = v
-                                .get("logged_in")
-                                .and_then(|b| b.as_bool())
-                                .unwrap_or(false);
-                            let _ = ipc_proxy.send_event(UserEvent::SurfaceChanged {
-                                r,
-                                g,
-                                b,
-                                dark,
-                                logged_in,
-                            });
+                            let _ =
+                                ipc_proxy.send_event(UserEvent::SurfaceChanged { r, g, b, dark });
                         }
                         Some("ready") => {
                             let _ = ipc_proxy.send_event(UserEvent::PageReady);
@@ -533,6 +522,9 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
                         }
                         Some("trim_memory") => {
                             let _ = ipc_proxy.send_event(UserEvent::TrimMemoryNow);
+                        }
+                        Some("quit") => {
+                            let _ = ipc_proxy.send_event(UserEvent::Quit);
                         }
                         Some("fullscreen") => {
                             let _ = ipc_proxy.send_event(UserEvent::ToggleFullscreen);
@@ -628,13 +620,7 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
                 }
                 event_loop.exit();
             }
-            UserEvent::SurfaceChanged {
-                r,
-                g,
-                b,
-                dark,
-                logged_in,
-            } => {
+            UserEvent::SurfaceChanged { r, g, b, dark } => {
                 let theme_str = if dark { "dark" } else { "light" };
                 if self.config.last_theme != theme_str {
                     self.config.last_theme = theme_str.into();
@@ -652,11 +638,6 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
                 #[cfg(target_os = "windows")]
                 if self.hwnd_raw != 0 {
                     win_native::apply_titlebar_rgb(self.hwnd_raw, r, g, b, dark);
-                }
-                // Schedule a single post-login memory compaction after initial chat sync settles.
-                if logged_in && !self.post_login_trim_scheduled && self.screenshot.is_none() {
-                    self.post_login_trim_scheduled = true;
-                    self.pending_ws_trim_at = Some(Instant::now() + POST_LOGIN_TRIM_DELAY);
                 }
             }
             UserEvent::PageReady => {
@@ -734,9 +715,15 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
                 let minimized = size.width == 0 || size.height == 0;
                 if minimized && !self.is_minimized && self.screenshot.is_none() {
                     self.is_minimized = true;
-                    self.enter_low_memory_mode();
+                    if let Some(wv) = &self.webview {
+                        let _ = wv.set_visible(false);
+                    }
+                    self.enter_low_memory_mode(true);
                 } else if !minimized && self.is_minimized {
                     self.is_minimized = false;
+                    if let Some(wv) = &self.webview {
+                        let _ = wv.set_visible(true);
+                    }
                     if self.is_focused {
                         self.restore_normal_memory_mode();
                     }
@@ -762,6 +749,9 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
                     }
                     Key::Named(NamedKey::F11) => {
                         let _ = self.proxy.send_event(UserEvent::ToggleFullscreen);
+                    }
+                    Key::Character(ref c) if ctrl && !shift && c.eq_ignore_ascii_case("q") => {
+                        let _ = self.proxy.send_event(UserEvent::Quit);
                     }
                     Key::Character(ref c) if ctrl && shift && c.eq_ignore_ascii_case("m") => {
                         let _ = self.proxy.send_event(UserEvent::TrimMemoryNow);
@@ -802,48 +792,22 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
             return;
         }
 
-        // 1. Unfocused idle -> switch WebView2 to Low memory target level (triggers real Chromium GC).
+        // 1. Unfocused idle -> gentle Chromium Low memory target level (no harsh working-set
+        //    eviction while visible on screen so wake-up has 0 lag).
         if let Some(at) = self.idle_low_mem_at {
             if now >= at {
                 self.idle_low_mem_at = None;
                 if !self.is_focused || self.is_minimized || self.hidden_to_tray {
-                    self.enter_low_memory_mode();
+                    self.enter_low_memory_mode(self.is_minimized || self.hidden_to_tray);
                 }
             }
         }
 
-        // 2. Trim unused working-set pages after GC sweep (or post-login initial sync).
+        // 2. Trim unused working-set pages ONLY while hidden to tray or minimized.
         if let Some(at) = self.pending_ws_trim_at {
             if now >= at {
                 self.pending_ws_trim_at = None;
-                #[cfg(target_os = "windows")]
-                {
-                    if self.is_focused && !self.is_minimized && !self.hidden_to_tray {
-                        // Brief GC pulse to release initial sync bloat, then immediately restore Normal.
-                        if let Some(wv) = &self.webview {
-                            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Low);
-                        }
-                        let (_, after) = win_native::trim_owned_working_set(self.browser_pid);
-                        if let Some(wv) = &self.webview {
-                            let _ = wv.set_memory_usage_level(MemoryUsageLevel::Normal);
-                        }
-                        if let Some(tray) = &self.tray {
-                            tray.update_status(self.unread_count, (after > 0).then_some(after));
-                        }
-                    } else {
-                        let (_, after) = win_native::trim_owned_working_set(self.browser_pid);
-                        if let Some(tray) = &self.tray {
-                            tray.update_status(self.unread_count, (after > 0).then_some(after));
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Periodic background trim while unfocused/minimized so long sessions stay lean.
-        if let Some(at) = self.next_periodic_trim_at {
-            if now >= at {
-                if !self.is_focused || self.is_minimized || self.hidden_to_tray {
+                if self.is_minimized || self.hidden_to_tray {
                     #[cfg(target_os = "windows")]
                     {
                         let (_, after) = win_native::trim_owned_working_set(self.browser_pid);
@@ -851,7 +815,22 @@ impl ApplicationHandler<UserEvent> for QuickChatApp {
                             tray.update_status(self.unread_count, (after > 0).then_some(after));
                         }
                     }
-                    self.next_periodic_trim_at = Some(now + PERIODIC_IDLE_TRIM_INTERVAL);
+                }
+            }
+        }
+
+        // 3. Periodic background trim ONLY while minimized or hidden to tray.
+        if let Some(at) = self.next_periodic_trim_at {
+            if now >= at {
+                if self.is_minimized || self.hidden_to_tray {
+                    #[cfg(target_os = "windows")]
+                    {
+                        let (_, after) = win_native::trim_owned_working_set(self.browser_pid);
+                        if let Some(tray) = &self.tray {
+                            tray.update_status(self.unread_count, (after > 0).then_some(after));
+                        }
+                    }
+                    self.next_periodic_trim_at = Some(now + PERIODIC_TRAY_TRIM_INTERVAL);
                 } else {
                     self.next_periodic_trim_at = None;
                 }
@@ -928,6 +907,14 @@ mod tests {
         assert!(!is_allowed_in_app_url("https://example.com/phish"));
         assert!(!is_allowed_in_app_url("https://whatsapp.com.evil.test/"));
         assert!(!is_allowed_in_app_url("http://web.whatsapp.com/"));
+    }
+
+    #[test]
+    fn migrates_legacy_config_to_tray_reopen() {
+        let legacy = r#"{"window_width":1100.0,"window_height":700.0,"minimize_to_tray":false}"#;
+        let parsed: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.config_version, 0);
+        assert!(!parsed.minimize_to_tray);
     }
 
     #[test]

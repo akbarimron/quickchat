@@ -295,6 +295,9 @@
     } else if (e.key === 'F11') {
       e.preventDefault();
       sendIpc({ type: 'fullscreen' });
+    } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'q') {
+      e.preventDefault();
+      sendIpc({ type: 'quit' });
     } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'm') {
       e.preventDefault();
       sendIpc({ type: 'trim_memory' });

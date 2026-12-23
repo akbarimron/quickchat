@@ -8,7 +8,6 @@ pub const MIN_WINDOW_WIDTH: f64 = 800.0;
 pub const MIN_WINDOW_HEIGHT: f64 = 600.0;
 
 /// Default window size when no previous placement has been saved.
-/// Sized comfortably so the QR login card and full split-pane chat view fit without clipping.
 pub const DEFAULT_WINDOW_WIDTH: f64 = 1200.0;
 pub const DEFAULT_WINDOW_HEIGHT: f64 = 780.0;
 
@@ -16,30 +15,59 @@ pub const ZOOM_MIN: f64 = 0.6;
 pub const ZOOM_MAX: f64 = 2.0;
 pub const ZOOM_STEP: f64 = 0.1;
 
+const CURRENT_CONFIG_VERSION: u32 = 3;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(default)]
 pub struct AppConfig {
+    #[serde(default)]
+    pub config_version: u32,
+    #[serde(default)]
     pub window_x: Option<i32>,
+    #[serde(default)]
     pub window_y: Option<i32>,
+    #[serde(default = "default_width")]
     pub window_width: f64,
+    #[serde(default = "default_height")]
     pub window_height: f64,
+    #[serde(default)]
     pub maximized: bool,
+    #[serde(default = "default_zoom")]
     pub zoom: f64,
+    /// Keeps QuickChat resident in the system tray when closing the window so reopening is instant.
+    #[serde(default = "default_minimize_to_tray")]
     pub minimize_to_tray: bool,
-    /// Last known WhatsApp theme ("light" | "dark") so startup background/titlebar never flashes.
+    /// Last known theme ("light" | "dark") so startup background/titlebar never flashes.
+    #[serde(default = "default_theme")]
     pub last_theme: String,
+}
+
+fn default_width() -> f64 {
+    DEFAULT_WINDOW_WIDTH
+}
+fn default_height() -> f64 {
+    DEFAULT_WINDOW_HEIGHT
+}
+fn default_zoom() -> f64 {
+    1.0
+}
+fn default_minimize_to_tray() -> bool {
+    true
+}
+fn default_theme() -> String {
+    "light".into()
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            config_version: CURRENT_CONFIG_VERSION,
             window_x: None,
             window_y: None,
             window_width: DEFAULT_WINDOW_WIDTH,
             window_height: DEFAULT_WINDOW_HEIGHT,
             maximized: false,
             zoom: 1.0,
-            minimize_to_tray: false,
+            minimize_to_tray: true,
             last_theme: "light".into(),
         }
     }
@@ -65,6 +93,14 @@ impl AppConfig {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<AppConfig>(&bytes).ok())
             .unwrap_or_default();
+
+        // Migrate v0/v1 configs so close-to-tray instant reopen activates automatically.
+        if cfg.config_version < CURRENT_CONFIG_VERSION {
+            cfg.config_version = CURRENT_CONFIG_VERSION;
+            cfg.minimize_to_tray = true;
+            cfg.save();
+        }
+
         cfg.window_width = cfg.window_width.clamp(MIN_WINDOW_WIDTH, 3840.0);
         cfg.window_height = cfg.window_height.clamp(MIN_WINDOW_HEIGHT, 2160.0);
         cfg.zoom = cfg.zoom.clamp(ZOOM_MIN, ZOOM_MAX);

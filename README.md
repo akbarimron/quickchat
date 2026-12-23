@@ -42,6 +42,7 @@ Measured on a live signed-in session (release build, `quickchat.exe` + all child
 |---|---|
 | `Ctrl` + `+` / `Ctrl` + `-` / `Ctrl` + `0` | Zoom In / Zoom Out / Reset to 100% |
 | `Ctrl` + `Shift` + `M` | Free RAM Now (trigger GC + working-set trim) |
+| `Ctrl` + `Q` | Quit QuickChat completely (closing `X` hides to tray for instant reopen) |
 | `F5` or `Ctrl` + `R` | Reload WhatsApp Web |
 | `F11` | Toggle Borderless Fullscreen |
 

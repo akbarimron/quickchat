@@ -49,12 +49,13 @@ use windows::Win32::UI::Shell::{
     NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon, DestroyMenu,
-    FlashWindowEx, GetCursorPos, PostMessageW, RegisterWindowMessageW, SetForegroundWindow,
-    SetMenuDefaultItem, ShowWindow, TrackPopupMenu, FLASHWINFO, FLASHW_TIMERNOFG, FLASHW_TRAY,
-    HICON, HWND_BROADCAST, LR_DEFAULTCOLOR, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
-    SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, WM_APP,
-    WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP,
+    AllowSetForegroundWindow, AppendMenuW, CreateIconFromResourceEx, CreatePopupMenu, DestroyIcon,
+    DestroyMenu, FlashWindowEx, GetCursorPos, PostMessageW, RegisterWindowMessageW,
+    SetForegroundWindow, SetMenuDefaultItem, ShowWindow, TrackPopupMenu, ASFW_ANY, FLASHWINFO,
+    FLASHW_TIMERNOFG, FLASHW_TRAY, HICON, HWND_BROADCAST, LR_DEFAULTCOLOR, MF_CHECKED,
+    MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SW_RESTORE, SW_SHOW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, WM_APP, WM_CONTEXTMENU, WM_LBUTTONDBLCLK, WM_LBUTTONUP,
+    WM_RBUTTONUP,
 };
 use winit::event_loop::EventLoopProxy;
 
@@ -82,13 +83,7 @@ pub enum UserEvent {
     ToggleMinimizeToTray,
     ToggleFullscreen,
     Quit,
-    SurfaceChanged {
-        r: u8,
-        g: u8,
-        b: u8,
-        dark: bool,
-        logged_in: bool,
-    },
+    SurfaceChanged { r: u8, g: u8, b: u8, dark: bool },
     PageReady,
     TitleChanged(String),
     NavigationFailed,
@@ -119,6 +114,7 @@ impl SingleInstanceGuard {
             let handle = CreateMutexW(None, false, PCWSTR(name.as_ptr())).ok()?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = CloseHandle(handle);
+                let _ = AllowSetForegroundWindow(ASFW_ANY);
                 let msg = restore_window_message_id();
                 if msg != 0 {
                     let _ = PostMessageW(Some(HWND_BROADCAST), msg, WPARAM(0), LPARAM(0));
@@ -557,7 +553,7 @@ unsafe fn show_tray_menu(hwnd: HWND, st: &SubclassState) {
             tray_flag,
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        add(CMD_QUIT, "Quit QuickChat", MF_STRING);
+        add(CMD_QUIT, "Quit QuickChat\tCtrl+Q", MF_STRING);
 
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
